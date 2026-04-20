@@ -1,0 +1,25 @@
+# Node.js dependencies
+frontend/node_modules/
+
+# Logs
+frontend/error.log
+frontend/out.txt
+*.log
+
+# Compiled C++ binaries
+backend-cpp/*.exe
+backend-cpp/*.o
+backend-cpp/*.out
+
+# Build artifacts
+backend-cpp/build/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor files
+.vscode/
+.idea/
+*.suo
+*.user
