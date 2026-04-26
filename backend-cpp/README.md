@@ -50,6 +50,16 @@ Open http://localhost:3000 — the app will be fully connected!
 
 ---
 
+## Data Storage
+
+All backend data is now saved automatically as CSV files in `backend-cpp/data/`.
+You can open these files in Excel or Google Sheets to view them like spreadsheets.
+Each table has its own sheet-style file, such as `students.csv`, `batches.csv`, `tests.csv`, and `attendance.csv`.
+The backend also generates `backend-cpp/data/tuition-workbook.xlsx` with separate tabs for each data table.
+If that file is open in Excel or locked by the editor, the latest refreshed copy is also written to `backend-cpp/data/tuition-workbook-latest.xlsx`.
+
+---
+
 ## Project Structure
 ```
 tuition-project/

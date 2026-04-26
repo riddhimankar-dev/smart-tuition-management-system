@@ -1,0 +1,7 @@
+id,name,phone,photoUrl,feesPaid,verified,batchName,batchId
+1,"Priya Sharma","9876543210","",false,true,"9.1",2
+2,"Rahul Mehta","9812345678","",true,true,"10.1",4
+3,"Ananya Singh","9098765432","",false,true,"9.2",3
+4,"Riddhi Mankar","8400000000","",true,true,"8.1",1
+5,"Rhia Nevgi","6500000000","",false,true,"9.1",2
+6,"Mansi Huse","8300000000","",false,true,"9.1",2

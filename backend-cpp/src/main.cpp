@@ -16,6 +16,11 @@
 #include <sstream>
 #include <fstream>
 #include <ctime>
+#include <sys/stat.h>
+
+#ifdef _WIN32
+    #include <direct.h>
+#endif
 
 #ifdef _WIN32
     #include <winsock2.h>
@@ -51,6 +56,209 @@ std::string getToday() {
     char buf[20];
     strftime(buf, sizeof(buf), "%Y-%m-%d", localtime(&t));
     return std::string(buf);
+}
+
+std::string urlEncode(const std::string& value) {
+    static const char* hex = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(value.size() * 3);
+    for (unsigned char c : value) {
+        bool safe = (c >= 'a' && c <= 'z') ||
+                    (c >= 'A' && c <= 'Z') ||
+                    (c >= '0' && c <= '9') ||
+                    c == '-' || c == '_' || c == '.';
+        if (safe) {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back('%');
+            out.push_back(hex[c >> 4]);
+            out.push_back(hex[c & 0x0F]);
+        }
+    }
+    return out;
+}
+
+std::string urlDecode(const std::string& value) {
+    std::string out;
+    out.reserve(value.size());
+    for (size_t i = 0; i < value.size(); ++i) {
+        if (value[i] == '%' && i + 2 < value.size()) {
+            auto hexValue = [](char ch) -> int {
+                if (ch >= '0' && ch <= '9') return ch - '0';
+                if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+                if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+                return -1;
+            };
+            int hi = hexValue(value[i + 1]);
+            int lo = hexValue(value[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out.push_back(static_cast<char>((hi << 4) | lo));
+                i += 2;
+                continue;
+            }
+        }
+        out.push_back(value[i]);
+    }
+    return out;
+}
+
+std::string csvEscape(const std::string& value) {
+    std::string out = "\"";
+    for (char c : value) {
+        if (c == '"') out += "\"\"";
+        else out.push_back(c);
+    }
+    out += "\"";
+    return out;
+}
+
+std::string csvUnescape(const std::string& value) {
+    if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
+        std::string out;
+        for (size_t i = 1; i + 1 < value.size(); ++i) {
+            if (value[i] == '"' && i + 1 < value.size() - 1 && value[i + 1] == '"') {
+                out.push_back('"');
+                ++i;
+            } else {
+                out.push_back(value[i]);
+            }
+        }
+        return out;
+    }
+    return value;
+}
+
+std::vector<std::string> splitCsvLine(const std::string& line) {
+    std::vector<std::string> cells;
+    std::string current;
+    bool inQuotes = false;
+    for (size_t i = 0; i < line.size(); ++i) {
+        char c = line[i];
+        if (inQuotes) {
+            if (c == '"') {
+                if (i + 1 < line.size() && line[i + 1] == '"') {
+                    current.push_back('"');
+                    ++i;
+                } else {
+                    inQuotes = false;
+                }
+            } else {
+                current.push_back(c);
+            }
+        } else {
+            if (c == ',') {
+                cells.push_back(current);
+                current.clear();
+            } else if (c == '"') {
+                inQuotes = true;
+            } else {
+                current.push_back(c);
+            }
+        }
+    }
+    cells.push_back(current);
+    return cells;
+}
+
+std::vector<std::string> splitByChar(const std::string& s, char delimiter) {
+    std::vector<std::string> parts;
+    std::string current;
+    for (char c : s) {
+        if (c == delimiter) {
+            parts.push_back(current);
+            current.clear();
+        } else {
+            current.push_back(c);
+        }
+    }
+    parts.push_back(current);
+    return parts;
+}
+
+std::string joinStrings(const std::vector<std::string>& values, const std::string& delimiter) {
+    std::string out;
+    for (size_t i = 0; i < values.size(); ++i) {
+        if (i > 0) out += delimiter;
+        out += values[i];
+    }
+    return out;
+}
+
+bool parseIntSafe(const std::string& text, int& out) {
+    try {
+        size_t idx = 0;
+        int value = std::stoi(text, &idx);
+        if (idx != text.size()) return false;
+        out = value;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool fileExists(const std::string& path) {
+    struct stat info;
+    return stat(path.c_str(), &info) == 0;
+}
+
+bool ensureDirectoryExists(const std::string& path) {
+    struct stat info;
+    if (stat(path.c_str(), &info) == 0) {
+        return (info.st_mode & S_IFDIR) != 0;
+    }
+#ifdef _WIN32
+    return _mkdir(path.c_str()) == 0;
+#else
+    return mkdir(path.c_str(), 0755) == 0;
+#endif
+}
+
+bool readLines(const std::string& path, std::vector<std::string>& lines) {
+    std::ifstream in(path);
+    if (!in.is_open()) return false;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty()) lines.push_back(line);
+    }
+    return true;
+}
+
+bool writeLines(const std::string& path, const std::vector<std::string>& lines) {
+    std::ofstream out(path, std::ios::trunc);
+    if (!out.is_open()) return false;
+    for (const auto& line : lines) out << line << "\n";
+    return true;
+}
+
+std::string getExecutableDirectory() {
+#ifdef _WIN32
+    char buffer[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, buffer, MAX_PATH);
+    std::string path(buffer);
+    size_t pos = path.find_last_of("\\/");
+    if (pos != std::string::npos) {
+        return path.substr(0, pos);
+    }
+#endif
+    return ".";
+}
+
+void refreshWorkbook() {
+    std::string scriptPath = getExecutableDirectory() + "\\export_workbook.py";
+    std::string command = "\"C:/Users/riddh/AppData/Local/Microsoft/WindowsApps/python3.11.exe\" \"" + scriptPath + "\"";
+    int rc = std::system(command.c_str());
+    if (rc != 0) {
+        std::cerr << "WARN: Failed to refresh Excel workbook export.\n";
+    }
+}
+
+std::string csvJoin(const std::vector<std::string>& values) {
+    std::string out;
+    for (size_t i = 0; i < values.size(); ++i) {
+        if (i > 0) out += ';';
+        out += values[i];
+    }
+    return out;
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -331,6 +539,7 @@ public:
     std::string getBatchName() const { return batchName; }
     void setBatchName(const std::string& b) { batchName = b; }
     std::map<int, int>& getMarks() { return marks; }
+    const std::map<int, int>& getMarks() const { return marks; }
 
     // OOP: ENCAPSULATION — grade logic lives inside the class
     std::string calculateGrade(int studentId) const {
@@ -398,6 +607,7 @@ public:
     std::string getBatchName() const { return batchName; }
     void setBatchName(const std::string& b) { batchName = b; }
     std::map<int, bool>& getRecords() { return records; }
+    const std::map<int, bool>& getRecords() const { return records; }
 
     void setPresence(int studentId, bool isPresent) {
         records[studentId] = isPresent;
@@ -445,6 +655,7 @@ public:
     }
 
     std::vector<T>& findAll() { return items; }
+    const std::vector<T>& findAll() const { return items; }
 
     T* findById(int id) {
         for (auto& item : items) {
@@ -461,12 +672,29 @@ public:
     }
 
     int getNextId() const { return nextId; }
+
+    void loadItems(const std::vector<T>& loadedItems) {
+        items = loadedItems;
+        int maxId = 0;
+        for (const auto& item : items) {
+            if (item.getId() > maxId) maxId = item.getId();
+        }
+        nextId = maxId + 1;
+    }
 };
 
 // ════════════════════════════════════════════════════════════════
 // DATA STORE — holds all repositories
 // ════════════════════════════════════════════════════════════════
 struct DataStore {
+    const std::string dataDir = "data";
+    const std::string batchesFile = dataDir + "/batches.csv";
+    const std::string studentsFile = dataDir + "/students.csv";
+    const std::string homeworkFile = dataDir + "/homework.csv";
+    const std::string topicsFile = dataDir + "/topics.csv";
+    const std::string testsFile = dataDir + "/tests.csv";
+    const std::string attendanceFile = dataDir + "/attendance.csv";
+
     Repository<Batch> batches;
     Repository<Student> students;
     Repository<Homework> homework;
@@ -521,6 +749,256 @@ struct DataStore {
         attendance.save(a);
 
         std::cout << "✅ Seed data loaded.\n";
+    }
+
+    void ensureDataDirectory() const {
+        ensureDirectoryExists(dataDir);
+    }
+
+    std::vector<std::string> serializeBatches() const {
+        std::vector<std::string> lines;
+        lines.push_back("id,name,studentCount");
+        for (const auto& b : batches.findAll()) {
+            lines.push_back(std::to_string(b.getId()) + "," + csvEscape(b.getName()) + "," + std::to_string(b.getStudentCount()));
+        }
+        return lines;
+    }
+
+    std::vector<std::string> serializeStudents() const {
+        std::vector<std::string> lines;
+        lines.push_back("id,name,phone,photoUrl,feesPaid,verified,batchName,batchId");
+        for (const auto& s : students.findAll()) {
+            lines.push_back(
+                std::to_string(s.getId()) + "," +
+                csvEscape(s.getName()) + "," +
+                csvEscape(s.getPhone()) + "," +
+                csvEscape(s.getPhotoUrl()) + "," +
+                (s.isFeesPaid() ? "true" : "false") + "," +
+                (s.isVerified() ? "true" : "false") + "," +
+                csvEscape(s.getBatchName()) + "," +
+                std::to_string(s.getBatchId())
+            );
+        }
+        return lines;
+    }
+
+    std::vector<std::string> serializeHomework() const {
+        std::vector<std::string> lines;
+        lines.push_back("id,subject,question,date,batchNames");
+        for (const auto& h : homework.findAll()) {
+            std::vector<std::string> encodedBatches;
+            for (const auto& b : h.getBatchNames()) encodedBatches.push_back(b);
+            lines.push_back(
+                std::to_string(h.getId()) + "," +
+                csvEscape(h.getSubject()) + "," +
+                csvEscape(h.getQuestion()) + "," +
+                csvEscape(h.getDate()) + "," +
+                csvEscape(csvJoin(encodedBatches))
+            );
+        }
+        return lines;
+    }
+
+    std::vector<std::string> serializeTopics() const {
+        std::vector<std::string> lines;
+        lines.push_back("id,subject,topicName,notes,date,batchNames");
+        for (const auto& t : topics.findAll()) {
+            std::vector<std::string> encodedBatches;
+            for (const auto& b : t.getBatchNames()) encodedBatches.push_back(b);
+            lines.push_back(
+                std::to_string(t.getId()) + "," +
+                csvEscape(t.getSubject()) + "," +
+                csvEscape(t.getTopicName()) + "," +
+                csvEscape(t.getNotes()) + "," +
+                csvEscape(t.getDate()) + "," +
+                csvEscape(csvJoin(encodedBatches))
+            );
+        }
+        return lines;
+    }
+
+    std::vector<std::string> serializeTests() const {
+        std::vector<std::string> lines;
+        lines.push_back("id,subject,date,totalMarks,batchName,marks");
+        for (const auto& t : tests.findAll()) {
+            std::vector<std::string> encodedMarks;
+            for (const auto& kv : t.getMarks()) {
+                encodedMarks.push_back(std::to_string(kv.first) + ":" + std::to_string(kv.second));
+            }
+            lines.push_back(
+                std::to_string(t.getId()) + "," +
+                csvEscape(t.getSubject()) + "," +
+                csvEscape(t.getDate()) + "," +
+                std::to_string(t.getTotalMarks()) + "," +
+                csvEscape(t.getBatchName()) + "," +
+                csvEscape(csvJoin(encodedMarks))
+            );
+        }
+        return lines;
+    }
+
+    std::vector<std::string> serializeAttendance() const {
+        std::vector<std::string> lines;
+        lines.push_back("id,date,topicTaught,batchName,records");
+        for (const auto& a : attendance.findAll()) {
+            std::vector<std::string> encodedRecords;
+            for (const auto& kv : a.getRecords()) {
+                encodedRecords.push_back(std::to_string(kv.first) + ":" + (kv.second ? "1" : "0"));
+            }
+            lines.push_back(
+                std::to_string(a.getId()) + "," +
+                csvEscape(a.getDate()) + "," +
+                csvEscape(a.getTopicTaught()) + "," +
+                csvEscape(a.getBatchName()) + "," +
+                csvEscape(csvJoin(encodedRecords))
+            );
+        }
+        return lines;
+    }
+
+    bool saveAll() {
+        ensureDataDirectory();
+        bool ok = true;
+        ok = writeLines(batchesFile, serializeBatches()) && ok;
+        ok = writeLines(studentsFile, serializeStudents()) && ok;
+        ok = writeLines(homeworkFile, serializeHomework()) && ok;
+        ok = writeLines(topicsFile, serializeTopics()) && ok;
+        ok = writeLines(testsFile, serializeTests()) && ok;
+        ok = writeLines(attendanceFile, serializeAttendance()) && ok;
+        if (!ok) {
+            std::cerr << "WARN: Failed to persist one or more data files.\n";
+        }
+        refreshWorkbook();
+        return ok;
+    }
+
+    bool loadAll() {
+        if (!fileExists(batchesFile) || !fileExists(studentsFile) || !fileExists(homeworkFile) ||
+            !fileExists(topicsFile) || !fileExists(testsFile) || !fileExists(attendanceFile)) {
+            return false;
+        }
+
+        std::vector<std::string> lines;
+
+        std::vector<Batch> loadedBatches;
+        lines.clear();
+        if (!readLines(batchesFile, lines)) return false;
+        for (size_t i = 1; i < lines.size(); ++i) {
+            auto p = splitCsvLine(lines[i]);
+            if (p.size() != 3) continue;
+            int id = 0;
+            if (!parseIntSafe(p[0], id)) continue;
+            Batch b(id, csvUnescape(p[1]));
+            b.setStudentCount(parseIntSafe(p[2], id) ? id : 0);
+            loadedBatches.push_back(b);
+        }
+
+        std::vector<Student> loadedStudents;
+        lines.clear();
+        if (!readLines(studentsFile, lines)) return false;
+        for (size_t i = 1; i < lines.size(); ++i) {
+            auto p = splitCsvLine(lines[i]);
+            if (p.size() != 8) continue;
+            int id = 0, batchId = 0;
+            if (!parseIntSafe(p[0], id) || !parseIntSafe(p[7], batchId)) continue;
+            Student s(id, csvUnescape(p[1]), csvUnescape(p[2]), csvUnescape(p[6]), batchId);
+            s.setPhotoUrl(csvUnescape(p[3]));
+            s.setFeesPaid(p[4] == "true" || p[4] == "1");
+            s.setVerified(p[5] == "true" || p[5] == "1");
+            loadedStudents.push_back(s);
+        }
+
+        std::vector<Homework> loadedHomework;
+        lines.clear();
+        if (!readLines(homeworkFile, lines)) return false;
+        for (size_t i = 1; i < lines.size(); ++i) {
+            auto p = splitCsvLine(lines[i]);
+            if (p.size() != 5) continue;
+            int id = 0;
+            if (!parseIntSafe(p[0], id)) continue;
+            std::vector<std::string> batchesList;
+            std::string rawBatches = csvUnescape(p[4]);
+            if (!rawBatches.empty()) {
+                auto parts = splitByChar(rawBatches, ';');
+                for (const auto& part : parts) batchesList.push_back(part);
+            }
+            loadedHomework.emplace_back(id, csvUnescape(p[1]), csvUnescape(p[2]), csvUnescape(p[3]), batchesList);
+        }
+
+        std::vector<Topic> loadedTopics;
+        lines.clear();
+        if (!readLines(topicsFile, lines)) return false;
+        for (size_t i = 1; i < lines.size(); ++i) {
+            auto p = splitCsvLine(lines[i]);
+            if (p.size() != 6) continue;
+            int id = 0;
+            if (!parseIntSafe(p[0], id)) continue;
+            std::vector<std::string> batchesList;
+            std::string rawBatches = csvUnescape(p[5]);
+            if (!rawBatches.empty()) {
+                auto parts = splitByChar(rawBatches, ';');
+                for (const auto& part : parts) batchesList.push_back(part);
+            }
+            loadedTopics.emplace_back(id, csvUnescape(p[1]), csvUnescape(p[2]), csvUnescape(p[3]), csvUnescape(p[4]), batchesList);
+        }
+
+        std::vector<TestResult> loadedTests;
+        lines.clear();
+        if (!readLines(testsFile, lines)) return false;
+        for (size_t i = 1; i < lines.size(); ++i) {
+            auto p = splitCsvLine(lines[i]);
+            if (p.size() != 6) continue;
+            int id = 0, total = 0;
+            if (!parseIntSafe(p[0], id) || !parseIntSafe(p[3], total)) continue;
+            TestResult t(id, csvUnescape(p[1]), csvUnescape(p[2]), total, csvUnescape(p[4]));
+            std::string rawMarks = csvUnescape(p[5]);
+            if (!rawMarks.empty()) {
+                auto marksParts = splitByChar(rawMarks, ';');
+                for (const auto& mp : marksParts) {
+                    auto kv = splitByChar(mp, ':');
+                    if (kv.size() != 2) continue;
+                    int sid = 0, mark = 0;
+                    if (parseIntSafe(kv[0], sid) && parseIntSafe(kv[1], mark)) {
+                        t.addMark(sid, mark);
+                    }
+                }
+            }
+            loadedTests.push_back(t);
+        }
+
+        std::vector<Attendance> loadedAttendance;
+        lines.clear();
+        if (!readLines(attendanceFile, lines)) return false;
+        for (size_t i = 1; i < lines.size(); ++i) {
+            auto p = splitCsvLine(lines[i]);
+            if (p.size() != 5) continue;
+            int id = 0;
+            if (!parseIntSafe(p[0], id)) continue;
+            Attendance a(id, csvUnescape(p[1]), csvUnescape(p[2]), csvUnescape(p[3]));
+            std::string rawRecords = csvUnescape(p[4]);
+            if (!rawRecords.empty()) {
+                auto recParts = splitByChar(rawRecords, ';');
+                for (const auto& rp : recParts) {
+                    auto kv = splitByChar(rp, ':');
+                    if (kv.size() != 2) continue;
+                    int sid = 0;
+                    if (parseIntSafe(kv[0], sid)) {
+                        a.setPresence(sid, kv[1] == "1" || kv[1] == "true");
+                    }
+                }
+            }
+            loadedAttendance.push_back(a);
+        }
+
+        batches.loadItems(loadedBatches);
+        students.loadItems(loadedStudents);
+        homework.loadItems(loadedHomework);
+        topics.loadItems(loadedTopics);
+        tests.loadItems(loadedTests);
+        attendance.loadItems(loadedAttendance);
+
+        std::cout << "✅ Existing data loaded from disk.\n";
+        return true;
     }
 };
 
@@ -626,12 +1104,14 @@ std::string handleRequest(const std::string& method, const std::string& path, co
             if (b.getName() == name) return makeResponse(400, "{\"error\":\"Batch already exists\"}");
         Batch b(0, name);
         db.batches.save(b);
+        db.saveAll();
         return makeResponse(201, db.batches.findAll().back().toJson());
     }
 
     if (path.find("/api/batches/") == 0 && method == "DELETE") {
         int id = std::stoi(path.substr(13));
         db.batches.deleteById(id);
+        db.saveAll();
         return makeResponse(204, "");
     }
 
@@ -691,6 +1171,7 @@ std::string handleRequest(const std::string& method, const std::string& path, co
         s.setPhotoUrl(photo);
         s.setVerified(false);
         db.students.save(s);
+        db.saveAll();
         return makeResponse(201, db.students.findAll().back().toJson());
     }
 
@@ -706,6 +1187,7 @@ std::string handleRequest(const std::string& method, const std::string& path, co
         Student* s = db.students.findById(id);
         if (!s) return makeResponse(404, "{\"error\":\"Student not found\"}");
         s->setVerified(true);
+        db.saveAll();
         return makeResponse(200, s->toJson());
     }
 
@@ -714,12 +1196,14 @@ std::string handleRequest(const std::string& method, const std::string& path, co
         Student* s = db.students.findById(id);
         if (!s) return makeResponse(404, "{\"error\":\"Student not found\"}");
         s->setFeesPaid(!s->isFeesPaid());
+        db.saveAll();
         return makeResponse(200, s->toJson());
     }
 
     if (path.find("/api/students/") == 0 && method == "DELETE") {
         int id = std::stoi(path.substr(14));
         db.students.deleteById(id);
+        db.saveAll();
         return makeResponse(204, "");
     }
 
@@ -752,12 +1236,14 @@ std::string handleRequest(const std::string& method, const std::string& path, co
         std::vector<std::string> batches = parseJsonArray(body, "batchNames");
         Homework h(0, subject, question, date, batches);
         db.homework.save(h);
+        db.saveAll();
         return makeResponse(201, db.homework.findAll().back().toJson());
     }
 
     if (path.find("/api/homework/") == 0 && method == "DELETE") {
         int id = std::stoi(path.substr(14));
         db.homework.deleteById(id);
+        db.saveAll();
         return makeResponse(204, "");
     }
 
@@ -791,12 +1277,14 @@ std::string handleRequest(const std::string& method, const std::string& path, co
         std::vector<std::string> batches = parseJsonArray(body, "batchNames");
         Topic t(0, subject, topicName, notes, date, batches);
         db.topics.save(t);
+        db.saveAll();
         return makeResponse(201, db.topics.findAll().back().toJson());
     }
 
     if (path.find("/api/topics/") == 0 && method == "DELETE") {
         int id = std::stoi(path.substr(12));
         db.topics.deleteById(id);
+        db.saveAll();
         return makeResponse(204, "");
     }
 
@@ -829,6 +1317,7 @@ std::string handleRequest(const std::string& method, const std::string& path, co
         std::string batchName = parseJsonField(body, "batchName");
         TestResult t(0, subject, date, totalMarks, batchName);
         db.tests.save(t);
+        db.saveAll();
         return makeResponse(201, db.tests.findAll().back().toJson());
     }
 
@@ -850,12 +1339,14 @@ std::string handleRequest(const std::string& method, const std::string& path, co
             try { t->addMark(std::stoi(key), std::stoi(val)); } catch (...) {}
             pos = vend;
         }
+        db.saveAll();
         return makeResponse(200, t->toJson());
     }
 
     if (path.find("/api/tests/") == 0 && method == "DELETE") {
         int id = std::stoi(path.substr(11));
         db.tests.deleteById(id);
+        db.saveAll();
         return makeResponse(204, "");
     }
 
@@ -888,6 +1379,7 @@ std::string handleRequest(const std::string& method, const std::string& path, co
         std::string batchName = parseJsonField(body, "batchName");
         Attendance a(0, date, topicTaught, batchName);
         db.attendance.save(a);
+        db.saveAll();
         return makeResponse(201, db.attendance.findAll().back().toJson());
     }
 
@@ -909,12 +1401,14 @@ std::string handleRequest(const std::string& method, const std::string& path, co
             try { a->setPresence(std::stoi(key), val.find("true") != std::string::npos); } catch (...) {}
             pos = vend;
         }
+        db.saveAll();
         return makeResponse(200, a->toJson());
     }
 
     if (path.find("/api/attendance/") == 0 && method == "DELETE") {
         int id = std::stoi(path.substr(16));
         db.attendance.deleteById(id);
+        db.saveAll();
         return makeResponse(204, "");
     }
 
@@ -996,7 +1490,12 @@ void runServer(int port) {
 int main() {
     std::cout << "🎓 Tuition Manager - C++ Backend\n";
     std::cout << "   OOP Concepts: Abstraction, Encapsulation, Inheritance, Polymorphism\n\n";
-    db.seed();
+    if (!db.loadAll()) {
+        db.seed();
+        db.saveAll();
+    } else {
+        refreshWorkbook();
+    }
     runServer(8080);
     return 0;
 }
